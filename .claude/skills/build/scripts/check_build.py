@@ -65,56 +65,43 @@ def ci_fqbn(target, options):
 
 BOARDS = {t: {"fqbn": ci_fqbn(t, o), "family": t, "filters": t} for t, o in CI_TARGETS.items()}
 CI_BOARDS = tuple(BOARDS)
-FIXTURE = "test/hil/esp32_ts3usb30.cpp"
-
-
-def rig(target, options):
-    """A farm board on the USB-OTG (TinyUSB) stack with CDC on boot: `span` is the 4 MB SPI flash esptool writes
-    (FlashSize), `chip` esptool's --chip; the fixture routes its OTG port to ci.lan."""
-    return {
-        "fqbn": f"{PLATFORM}:{target}:{options}",
-        "family": target,
-        "filters": target,
-        "span": (0, 0x400000),
-        "chip": target,
-        "fixture": FIXTURE,
-    }
-
-
-# named as in agentrc's board registry; ChipVariant prev3 ("Before v3.00") covers the farm P4's revision
-BOARDS["espressif_s3_devkitm"] = {
-    **rig("esp32s3", "USBMode=default,CDCOnBoot=cdc,FlashSize=4M,PSRAM=disabled"),
-    "role": "device_hwcdc",
+# rig boards, named as in agentrc's board registry: USB-OTG (TinyUSB) with CDC on boot, `span` the SPI flash its
+# flasher writes, `chip` the ESP chip it targets
+BOARDS["adafruit_metro_esp32s3"] = {
+    "fqbn": f"{PLATFORM}:adafruit_metro_esp32s3:USBMode=default,CDCOnBoot=cdc",
+    "family": "esp32s3",
+    "filters": "esp32s3",
+    "span": (0, 0x1000000),
+    "chip": "esp32s3",
 }
-BOARDS["espressif_p4_function_ev"] = rig("esp32p4", "USBMode=default,CDCOnBoot=cdc,FlashSize=4M,ChipVariant=prev3")
+# build only, on no roster (hil-contract SKILL.md, Limits); the farm's P4 Function EV v1.0 is pre-v3 silicon (prev3)
+BOARDS["espressif_p4_function_ev"] = {
+    "fqbn": f"{PLATFORM}:esp32p4:USBMode=default,CDCOnBoot=cdc,FlashSize=4M,ChipVariant=prev3",
+    "family": "esp32p4",
+    "filters": "esp32p4",
+    "span": (0, 0x400000),
+    "chip": "esp32p4",
+}
 RIG_BOARDS = tuple(b for b, e in BOARDS.items() if "span" in e)
 # menu keys a rig board keeps over a sketch's fqbn_append: its flash, chip revision and USB wiring are the hardware's
 RIG_KEYS = ("FlashSize", "ChipVariant", "USBMode", "CDCOnBoot")
 # Xtensa and RISC-V, each through a rig board and one CI target: what a shared change builds. S2, C3, C5 and H2 build
 # only for their own variants, a sketch change or the recipes (SKILL.md, Limits)
 REPRESENTATIVES = {
-    "esp32s3": ["espressif_s3_devkitm"],
+    "esp32s3": ["adafruit_metro_esp32s3"],
     "esp32": ["esp32"],
     "esp32p4": ["espressif_p4_function_ev"],
     "esp32c6": ["esp32c6"],
 }
-# the sketches a HIL record carries, the first also the restoration image: it writes no flash. The S3's role adds
-# its GDB image (hil-contract SKILL.md, Debug); a P4 record without it needs no roster uids
-HIL_SKETCHES = {
-    "device": ("test/hil/core_cdc", "test/hil/core_timing"),
-    "device_hwcdc": (
-        "test/hil/core_cdc",
-        "test/hil/core_timing",
-        {"core_cdc_hwcdc": ("test/hil/core_cdc", "USBMode=hwcdc")},
-    ),
-}
+# the sketches a HIL record carries, the first also the restoration image: it writes no flash
+HIL_SKETCHES = {"device": ("test/hil/core_cdc", "test/hil/core_timing")}
 CONTRACT_TESTS = {
     "build": ".claude/test/test_build.py",
     "hil": ".claude/test/test_hil.py",
     "hil_remote": ".claude/test/test_hil_remote.py",
     "agentrc_pin": ".claude/test/test_agentrc_pin.py",
 }
-SMOKE_BOARDS = ("espressif_s3_devkitm",)
+SMOKE_BOARDS = ("adafruit_metro_esp32s3",)
 NOTHING = (
     ".claude/",
     ".github/",
@@ -268,12 +255,14 @@ def requested(ci, target):
 def exclude(board, example):
     """sketch_utils.sh's skips: `targets: {<chip>: false}`, then `requires` (all; Matter over Thread passes on C5,
     whose one sdkconfig is Wi-Fi's) and `requires_any` (one) against the sdkconfig of the build's chip variant; on a
-    rig board also a sketch whose options set one of the rig's hardware keys (RIG_KEYS) otherwise."""
+    rig board also a sketch whose options set one of the rig's hardware keys (RIG_KEYS) otherwise, or name a menu
+    option its board lacks."""
     ci = ci_yml(example)
     if not ci:
         return False
     fqbn_ = BOARDS[board]["fqbn"]
-    target, options = fqbn_parts(fqbn_)
+    board_id, options = fqbn_parts(fqbn_)
+    target = BOARDS[board]["family"]
     if (ci.get("targets") or {}).get(target) is False:
         return True
     variant = chip_variant(fqbn_)
@@ -287,6 +276,8 @@ def exclude(board, example):
     if board in CI_BOARDS:
         return False
     asked = dict(o.split("=", 1) for o in requested(ci, target).split(",") if o)
+    if any(f"menu.{k}.{v}" not in boards_txt()[board_id] for k, v in asked.items()):
+        return True
     return any(k in asked and asked[k] != v for k, v in options.items() if k in RIG_KEYS)
 
 
@@ -303,15 +294,15 @@ def fqbn(board, example):
     """The FQBN CI builds the sketch with: on a CI target its ci.yml `fqbn` (the first, sorted, of that target's list:
     the others are not built here) or the target's options under its fqbn_append, P4's CDCOnBoot last
     (apply_cdc_on_boot_opt, CI=true); on a rig board the board's own under what the sketch asks (exclude() drops a
-    sketch asking other hardware keys)."""
+    sketch asking other hardware keys or options its board lacks)."""
     base = BOARDS[board]["fqbn"]
     ci = ci_yml(example) if example.startswith(SKETCH_ROOTS) else {}
     if not ci:
         return base
-    target = fqbn_parts(base)[0]
+    target = BOARDS[board]["family"]
     asked = requested(ci, target)
     if board not in CI_BOARDS:
-        return f"{PLATFORM}:{target}:" + merge_options(base.split(":", 3)[3], asked)
+        return E.with_options(base, asked)
     full = full_fqbn(ci, target)
     if full:
         return ci_fqbn(fqbn_parts(full)[0], asked)

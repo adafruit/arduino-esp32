@@ -18,8 +18,8 @@ python3 $B --scope <changed paths or dirs> -j 16      # boards and sketches a ch
 python3 $B --base <A> -j 16                           # same, from the topic's diff over the agent tip
 python3 $B --base <A> --worktree -j 16                # same, plus uncommitted and untracked changes
 python3 $B --select-only (--scope ... | --base REF [--worktree] | --diff-file FILE) [--hil-config ROSTER]
-python3 $B --board espressif_s3_devkitm [--board ...] [--example libraries/Wire/examples/WireScan ...]
-python3 $B --board espressif_s3_devkitm --shared --record build/hil/espressif_s3_devkitm.build.json \
+python3 $B --board adafruit_metro_esp32s3 [--board ...] [--example libraries/Wire/examples/WireScan ...]
+python3 $B --board adafruit_metro_esp32s3 --shared --record build/hil/adafruit_metro_esp32s3.build.json \
   --hil-config test/hil/ci.json
 ```
 
@@ -58,23 +58,26 @@ pass with no build or test run is "nothing to build": say so in `notes`. Exit 3 
     `programmers.txt`, `tools/get.py` and anything unmatched are uncovered.
 - **Boards** (`BOARDS`): CI's targets (`socs_config.sh` `CORE_SOCS`: `esp32`, `esp32c3`, `esp32c5`, `esp32c6`,
   `esp32h2`, `esp32p4`, `esp32s2`, `esp32s3`) with `sketch_utils.sh`'s default options as CI runs them (`CI=true`, so
-  P4 builds `CDCOnBoot=default`), and the rig boards `espressif_s3_devkitm` and `espressif_p4_function_ev`: USB-OTG
-  (TinyUSB) with CDC on boot, `FlashSize=4M`, the P4 `ChipVariant=prev3`, each built with the farm's fixture
-  `test/hil/esp32_ts3usb30.cpp`. Representatives: both rig boards, `esp32` and `esp32c6` (Xtensa and RISC-V twice).
+  P4 builds `CDCOnBoot=default`), and the rig boards, USB-OTG (TinyUSB) with CDC on boot: `adafruit_metro_esp32s3`,
+  the Metro ESP32-S3's own board and variant (16 MB flash, its menu defaults), and `espressif_p4_function_ev`
+  (`FlashSize=4M`, `ChipVariant=prev3`), which builds only (HIL contract, Limits). Representatives: both rig boards,
+  `esp32` and `esp32c6` (Xtensa and RISC-V twice).
 - **Sketches** are every `.ino` dir under `libraries/`, as CI scans them, filtered and configured by their `ci.yml` as
   `sketch_utils.sh` reads it: `targets: {<chip>: false}` skips that target; `requires` (all) and `requires_any` (one)
   are anchored regular expressions over the build's `tools/esp32-arduino-libs/<chip variant>/sdkconfig` (the rig P4's
   is `esp32p4_es`); `fqbn_append` (a string, or a map with `default`) adds menu options over the target's; a full
-  `fqbn` list replaces them. A rig board takes the sketch's options over its own, but excludes a sketch that asks a
-  different `FlashSize`, `ChipVariant`, `USBMode` or `CDCOnBoot`. A `ci.yml` key this profile does not read refuses
-  the build. The contract tests pin the sketches no board builds (`unbuildable_examples()`).
-- **Cost**: each compile takes about 30 CPU seconds. A `cores/` change selects about 1100 compiles, `boards.txt`
-  about 2800: pass `-j` near the host's core count. While iterating, narrow with `--board`/`--example`
+  `fqbn` list replaces them. A rig board reads them under its chip and takes the sketch's options over its own, but
+  excludes a sketch that asks a different `FlashSize`, `ChipVariant`, `USBMode` or `CDCOnBoot`, or an option its
+  board's menus lack (the Metro has none of the generic S3's partition schemes such as `huge_app`, so the BLE, Matter
+  and RainMaker sketches asking them build on the other representatives only). A `ci.yml` key this profile does not
+  read refuses the build. The contract tests pin the sketches no board builds (`unbuildable_examples()`).
+- **Cost**: each compile takes about 30 CPU seconds. A `cores/` change selects about 1050 compiles, `boards.txt`
+  about 2700: pass `-j` near the host's core count. While iterating, narrow with `--board`/`--example`
   (`narrowed: true`, the change's selection unverified), then run the full selection before a PR.
 - **A HIL record** (`--board B --shared --record FILE --hil-config ROSTER`, by convention
   `build/hil/<board>.build.json`) is the HIL contract's build receipt; each sketch's VID:PID is `USB.cpp`'s
-  `USB_VID`/`USB_PID` (a `-D` flag, the variant's `pins_arduino.h`, else `USB.cpp`'s 303a:0002). The S3's record
-  (role `device_hwcdc`) also carries `core_cdc_hwcdc`, its GDB image (HIL contract, Debug).
+  `USB_VID`/`USB_PID` (a `-D` flag, the variant's `pins_arduino.h`, the Metro's 239a:8145, else `USB.cpp`'s
+  303a:0002).
 - **Private dirs for parallel agents.** Each build uses `build/agent-<pid>/<board>/<sketch path>`, removed when it
   passes; `--shared` builds into `build/hil/<board>/<sketch>` under `build/hil/.lock` and keeps it for flashing.
 - **Printing a command is not verification.** A verdict is the JSON of a run that happened; an agent that cannot run

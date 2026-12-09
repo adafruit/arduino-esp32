@@ -15,7 +15,7 @@ sys.path.insert(0, str(ROOT / ".claude" / "skills" / "hil-contract" / "scripts")
 import hil_test as ht  # noqa: E402
 
 E = ht.engine()
-BOARD = {"name": "espressif_s3_devkitm"}
+BOARD = {"name": "adafruit_metro_esp32s3"}
 
 
 class FakeClock:
@@ -202,22 +202,20 @@ class Battery(unittest.TestCase):
 class Rosters(unittest.TestCase):
     def test_checked_in_roster_loads(self):
         roster = E.load_roster(ROOT / "test/hil/ci.json")
-        self.assertEqual(sorted(roster), sorted(ht.BUILD.RIG_BOARDS))
+        # the P4 rig board builds only (hil-contract SKILL.md, Limits)
+        self.assertEqual(sorted(roster), ["adafruit_metro_esp32s3"])
         for name, board in roster.items():
             self.assertEqual(board["arduino"]["tests"], list(ht.ROLE_TESTS[E.role(name)]), name)
-            self.assertIn("usb_port", board, name)
 
     def test_each_rig_boards_record_admits_every_sketch_under_the_checked_in_roster(self):
         # admit() picks an identity for every recorded sketch before any operation: one it cannot name refuses the
         # whole record (battery, flash, restore, gdb); the record's own integrity checks are stubbed
         roster = ROOT / "test/hil/ci.json"
         want = {
-            "espressif_s3_devkitm": {
-                "test/hil/core_cdc": "84F703C084E4",
-                "test/hil/core_timing": "84F703C084E4",
-                "core_cdc_hwcdc": "84:F7:03:C0:84:E4",
+            "adafruit_metro_esp32s3": {
+                "test/hil/core_cdc": "34:85:18:9b:54:a4",
+                "test/hil/core_timing": "34:85:18:9b:54:a4",
             },
-            "espressif_p4_function_ev": {"test/hil/core_cdc": "0", "test/hil/core_timing": "0"},
         }
         for board, uids in want.items():
             sketches = {
@@ -225,7 +223,7 @@ class Rosters(unittest.TestCase):
                     "image": "esptool",
                     "sha256": {},
                     "elf": f"{s}.elf",
-                    "vidPid": "303a:1001",
+                    "vidPid": "239a:8145",
                     "fqbn": E.B.fqbn(board, s),
                 }
                 for s in E.B.hil_sketches(board)
@@ -253,15 +251,9 @@ class Rosters(unittest.TestCase):
 
 class Profile(unittest.TestCase):
     def test_tests_and_sketches_agree(self):
-        # the engine's bind() checks the restore and the roles; only the S3 builds its GDB image, which has no test yet
+        # the engine's bind() checks the restore and the roles
         sketches = {b: {Path(s).name for s in E.B.hil_sketches(b)} for b in ht.BUILD.RIG_BOARDS}
-        self.assertEqual(
-            sketches,
-            {
-                "espressif_s3_devkitm": set(ht.TESTS.values()) | {"core_cdc_hwcdc"},
-                "espressif_p4_function_ev": set(ht.TESTS.values()),
-            },
-        )
+        self.assertEqual(sketches, {b: set(ht.TESTS.values()) for b in ht.BUILD.RIG_BOARDS})
 
     def test_remote_records_stay_under_the_ignored_build_dir(self):
         self.assertTrue(ht.REMOTE_RUNS.startswith("build/"))
@@ -270,7 +262,7 @@ class Profile(unittest.TestCase):
     def test_each_rig_boards_chip_comes_from_the_build_profile(self):
         self.assertEqual(
             {b: E.core_chip({"name": b}) for b in ht.BUILD.RIG_BOARDS},
-            {"espressif_s3_devkitm": "esp32s3", "espressif_p4_function_ev": "esp32p4"},
+            {"adafruit_metro_esp32s3": "esp32s3", "espressif_p4_function_ev": "esp32p4"},
         )
 
     def test_engine_is_bound_to_this_profile(self):
