@@ -11,8 +11,8 @@
   contract's isolated arduino-cli environment, never the installed board package or the `~/Arduino/hardware` link.
   Each checkout or worktree needs its toolchains and prebuilt ESP-IDF libraries first: `cd tools && python3 get.py`
   (a worktree may link `tools/dist` to another checkout's download cache).
-- Development boards: the ci.lan farm's `espressif_s3_devkitm` (ESP32-S3) and `espressif_p4_function_ev`
-  (ESP32-P4).
+- Development boards: the ci.lan farm's `adafruit_metro_esp32s3` (ESP32-S3); its ESP32-P4 is off the roster
+  (hil-contract SKILL.md, Limits).
 - Code references - runtime: `cores/esp32/` (`esp32-hal-*.c` over ESP-IDF, `USB.cpp`/`USBCDC.cpp` on TinyUSB,
   `HWCDC.cpp` on the USB-Serial-JTAG, `HardwareSerial`); boards: `variants/<variant>/`, `boards.txt`,
   `platform.txt`; bundled libraries: `libraries/`; prebuilt ESP-IDF: `tools/esp32-arduino-libs/<chip>/` (its

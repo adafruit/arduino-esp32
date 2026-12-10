@@ -1,6 +1,6 @@
 ---
 name: hil-contract
-description: The Arduino ESP32 core HIL contract, under agentrc's `hil` rules. Use when running the core's HIL battery on rig boards (the ESP32-S3 and ESP32-P4 on the ci.lan farm, a dev PC's ESP32 board), when a HIL run fails, hangs or reports a board locked, when reading its report, or for a manual session (flash, GDB, console, a check, a command) on a rig board from hw-validator or hw-debugger.
+description: The Arduino ESP32 core HIL contract, under agentrc's `hil` rules. Use when running the core's HIL battery on rig boards (the Adafruit Metro ESP32-S3 on the ci.lan farm, a dev PC's ESP32-S3 board), when a HIL run fails, hangs or reports a board locked, when reading its report, or for a manual session (flash, GDB, console, a check, a command) on a rig board from hw-validator or hw-debugger.
 ---
 
 # HIL contract
@@ -16,7 +16,7 @@ Manual runs only: no CI job runs this battery. Scripts, all in `scripts/`, each 
 - `hil_remote.py`: drives the harness on ci.lan from the dev PC that built the firmware.
 - `agentrc_pin.py`: which agentrc both load their shared scripts from (its docstring: dev PC, CI and rig differ), a
   verbatim copy of agentrc's `skills/arduino/scripts/agentrc_pin.py` configured by `test/hil/agentrc.json`; its
-  `features` refuse an agentrc without core mode, the shared core battery or named builds.
+  `features` refuse an agentrc without core mode or the shared core battery.
 
 ```bash
 H=.claude/skills/hil-contract/scripts
@@ -35,14 +35,13 @@ ci.lan has no arduino-cli and no checkout of this core: firmware is built on the
 each requested board not-run naming the missing file.
 
 A roster entry is the `arduino` skill's (`name`, the board's name in agentrc's board registry and its lock; `uid`, the
-DUT's USB serial under this core's TinyUSB stack; `uids`, the S3's serial per image `USBMode` (Identity per USB
-stack); `usb_port`, required for an esptool board; `probe`, its USB-UART bridge's serial, whose registry entry
-supplies the esptool flasher, or a dev PC's unregistered board's own `flasher`; `debug`) plus `arduino.tests`:
-`["cdc", "timing"]`. A board's name must be a rig board of the build profile (`espressif_s3_devkitm`,
-`espressif_p4_function_ev`).
+DUT's USB serial under this core's TinyUSB stack, its only identity: no bus port; `probe`, its flasher's serial (the
+Metro's FTDI JTAG adapter), whose registry entry supplies the `openocd_esp` flasher, or a dev PC's unregistered board's
+own `flasher`; `debug`) plus `arduino.tests`: `["cdc", "timing"]`. A board's name must be a rig board of the build
+profile (`adafruit_metro_esp32s3`; `espressif_p4_function_ev` builds only, Limits).
 
-ci.lan's two boards are also on tinyusb's roster, tinyuf2's and Adafruit TinyUSB Arduino's. This contract performs
-no rig-wide operation. **Farm check**: tinyusb's launcher,
+ci.lan's Metro ESP32-S3 is also on tinyusb's roster and Adafruit TinyUSB Arduino's. This contract performs no
+rig-wide operation. **Farm check**: tinyusb's launcher,
 `ssh ci.lan 'cd ~/code/tinyusb && python3 test/hil/helper/hil_farm_check.py -b <board>...'`.
 
 ## Selection
@@ -64,9 +63,9 @@ a reply line carrying its command's random tag (a missing, stale or other reply 
 python3 .claude/skills/build/scripts/check_build.py --select-only --base <A> --hil-config test/hil/ci.json
 ```
 
-Its `hil.boards` are the roster boards to run, `hil.full` means the harness, a HIL sketch, the fixture or a roster
-changed (every board), and `hil.uncovered` names each chip family the change reaches with no board on that roster
-(on the farm, `esp32` and `esp32c6`): report those uncovered, never pass.
+Its `hil.boards` are the roster boards to run, `hil.full` means the harness, a HIL sketch or a roster changed (every
+board), and `hil.uncovered` names each chip family the change reaches with no board on that roster (on the farm,
+`esp32`, `esp32p4` and `esp32c6`): report those uncovered, never pass.
 
 ## Build
 
@@ -78,8 +77,7 @@ python3 .claude/skills/build/scripts/check_build.py --board <board> --shared --r
 ```
 
 The harness admits a record only as the `arduino` skill's "The HIL build record" entry says. A manual flash or GDB
-session also takes an experimental record (`--experimental`). Every sketch of a rig board compiles in the farm's
-USB-switch fixture, `test/hil/esp32_ts3usb30.cpp`, which routes the DUT's OTG port to ci.lan.
+session also takes an experimental record (`--experimental`).
 
 ## Execution
 
@@ -133,40 +131,33 @@ run's report by absolute path.
    (`hil_test.py`'s docstring).
 
 A `session close` that did not release (exit 5): once its pending children are proven ended, run `hil_remote.py
-session close <id>` again; if that fails too, report. esptool writes the build's `flash_args` images (bootloader,
-partition table, `boot_app0`, application) within the board's 4 MB span; the battery keeps no state across sketches,
-so restoring `core_cdc` is the whole cleanup.
+session close <id>` again; if that fails too, report. The `openocd_esp` flasher writes the build's `flash_args` images
+(bootloader, partition table, `boot_app0`, application) within the board's 16 MB span; the battery keeps no state
+across sketches, so restoring `core_cdc` is the whole cleanup.
 
 ## Debug
 
-A GDB session (`hil_test.py gdb`, or `session exec <id> gdb`) runs Espressif's OpenOCD (`openocd-esp32`) on the
-board's USB-Serial-JTAG (`debug`: `tool` `openocd-esp32`, `uid` its MAC with colons, `usb_port`) with Espressif's
-gdb for the chip (`riscv32-esp-elf-gdb` for the P4, `xtensa-esp32s3-elf-gdb` for the S3). On the ESP32-P4 the
-USB-Serial-JTAG runs beside the high-speed OTG the sketches use (datasheet 4.2.2.11), so any record's sketch can be
-debugged. On the ESP32-S3 the OTG and the USB-Serial-JTAG share the one internal PHY (TRM 33.4.1): a TinyUSB sketch
-leaves no JTAG. **S3 hwcdc-only rule:** the S3's `debug` route, on the DUT's own `usb_port`, debugs only
-`core_cdc_hwcdc` (`core_cdc` built `USBMode=hwcdc`, a named build only the S3's role `device_hwcdc` records), whose
-USB-Serial-JTAG enumerates as the roster `uids` `hwcdc` serial, the MAC with colons; `gdb` refuses any other sketch.
+A GDB session (`hil_test.py gdb`, or `session exec <id> gdb`) runs Espressif's OpenOCD (`openocd-esp32`) with
+`xtensa-esp32s3-elf-gdb`. The Metro's route is its flasher's FTDI JTAG adapter, an ESP-Prog on the chip's JTAG pads
+(`debug`: `tool` `openocd-esp32`, `openocd` `-f board/esp32s3-ftdi.cfg`, `uid` the adapter's serial, located by that
+serial at launch). The pads carry JTAG only when the eFuses select them (`EFUSE_DIS_USB_JTAG`, or
+`EFUSE_STRAP_JTAG_SEL` with GPIO3 low; the default is the USB-Serial-JTAG, TRM 8.5, Table 8.5-1); the source is set at
+boot, not by the image's USB stack, so any record's sketch can be debugged; the USB-Serial-JTAG route, sharing the
+OTG's PHY (TRM 33.4.1), is not on the roster.
 
 ## Limits
 
-- **Coverage:** the ESP32-S3 and ESP32-P4 (pre-v3.0 silicon, `ChipVariant=prev3`) under the TinyUSB stack: USB CDC
-  enumeration and bulk data integrity, and the core's time base against the host. Not covered on hardware: every
-  other chip, USB-Serial-JTAG CDC (`USBMode=hwcdc`), UART, Wi-Fi, BLE, I2C, SPI, ADC, PWM and every other peripheral
-  (no fixture wired), PSRAM, the second-stage bootloader beyond booting the image, OTA, cold power-on, and every other
-  variant; those build only.
-- **S3 debug:** Debug's S3 hwcdc-only rule; `core_cdc_hwcdc` is flashed in a manual session. No harness test runs that
-  image yet (`cdc` requires `stack=tinyusb`): a follow-up.
-- **Identity:** this core's TinyUSB stack reports the S3's MAC as its USB serial and `0` on the P4 (`USB.cpp`
-  `USB_SERIAL`); the S3's hwcdc image has its own serial (Debug's S3 hwcdc-only rule). Each board is also pinned by
-  its `usb_port`.
+- **Coverage:** the ESP32-S3 (the Metro's board menu defaults, among them `PSRAM=opi` and `PartitionScheme=tinyuf2`,
+  whose image carries the variant's TinyUF2 second-stage bootloader) under the TinyUSB stack: USB CDC enumeration and
+  bulk data integrity, and the core's time base against the host. Not covered on hardware: every other chip,
+  USB-Serial-JTAG CDC (`USBMode=hwcdc`), UART, Wi-Fi, BLE, I2C, SPI, ADC, PWM and every other peripheral (no fixture
+  wired), PSRAM, the second-stage bootloader beyond booting the image, OTA, cold power-on, and every other variant;
+  those build only.
+- **Identity:** this core's TinyUSB stack reports the Metro's MAC lowercase with colons as its USB serial (its
+  variant sets `USB_SERIAL` `""`, so `esp32-hal-tinyusb.c` `set_usb_serial_num()` formats it; a generic S3 variant's
+  `__MAC__` gives 12 uppercase hex digits).
+- **ESP32-P4:** `espressif_p4_function_ev` builds only, with no roster entry: this core's TinyUSB stack reports `0`
+  as its USB serial (`USB.cpp` `USB_SERIAL`), which agentrc refuses as an identity.
 - **CDC receive queue:** `core_cdc` sizes `Serial`'s receive queue to hold a whole echo. Under the default 256 bytes
   the P4 returned 896 of 1000 echoed bytes (run `esp32core-1`, 2026-11-06), presumably dropped by `USBCDC::_onRX`
   once the queue stayed full for 10 ticks (adafruit/arduino-esp32#26). The battery does not exercise that path.
-- **Commissioning:** ci.lan's `espressif_p4_function_ev` (uid `0` at `11-1.1`, `303a:0002`) ran the battery on
-  2026-11-06: `cdc` and `timing` passed (`f_cpu` 360 MHz) and `core_cdc` was restored; a GDB session listed the
-  FreeRTOS tasks over the USB-Serial-JTAG and the board passed `cdc` after it. `espressif_s3_devkitm` (uid
-  `84F703C084E4` at `11-1.3`, `303a:1001`) ran the battery on 2026-11-06: `cdc` and `timing` passed (`f_cpu`
-  240 MHz) and `core_cdc` was restored. On 2026-11-24 its `core_cdc_hwcdc` image enumerated as `303a:1001` serial
-  `84:F7:03:C0:84:E4` at `11-1.3`, a GDB session attached, read and detached under it and was refused under
-  `core_cdc`, which then enumerated as `84F703C084E4`.
