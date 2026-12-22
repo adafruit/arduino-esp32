@@ -8,8 +8,7 @@ description: The Arduino ESP32 core HIL contract, under agentrc's `hil` rules. U
 Read agentrc's `hil` skill first; this page supplies its contract sections. The mechanics are agentrc's `arduino`
 skill (`arduino_hil.py`, `arduino_remote.py`), shared with the Adafruit SAMD core, Adafruit TinyUSB Arduino and
 Adafruit SPIFlash, whose HIL contracts have the same commands, budgets and session rules; this page names what is this
-core's. Its Reservation and Recovery follow the lock model of the agentrc it pins, which those contracts may not yet.
-Manual runs only: no CI job runs this battery. Scripts, all in `scripts/`, each with its usage in its docstring:
+core's. Manual runs only: no CI job runs this battery. Scripts, all in `scripts/`, each with its usage in its docstring:
 
 - `hil_test.py`: the harness on the host with the boards (this core's profile; its tests are agentrc's shared core
   battery).
@@ -64,8 +63,9 @@ python3 .claude/skills/build/scripts/check_build.py --select-only --base <A> --h
 ```
 
 Its `hil.boards` are the roster boards to run, `hil.full` means the harness, a HIL sketch or a roster changed (every
-board), and `hil.uncovered` names each chip family the change reaches with no board on that roster (on the farm,
-`esp32`, `esp32p4` and `esp32c6`): report those uncovered, never pass.
+board), and `hil.uncovered` names each chip family the change reaches with no board on that roster: report those
+uncovered, never pass. A bundled library's change, or one of its example sketches', selects no board and names no
+family: report it as not covered on hardware too.
 
 ## Build
 
@@ -76,16 +76,22 @@ python3 .claude/skills/build/scripts/check_build.py --board <board> --shared --r
   --hil-config <roster>
 ```
 
-The harness admits a record only as the `arduino` skill's "The HIL build record" entry says. A manual flash or GDB
-session also takes an experimental record (`--experimental`).
+The harness admits a record only for that board and the roster's sha256, built at this HEAD (on the rig, the staged
+manifest's) on a clean tree with the same contract and agentrc files, every image hashing as recorded; rebuild a
+refused one. A manual flash or GDB session also takes an experimental record (`--experimental`).
 
 ## Execution
 
-Budgets, the remote run and the manual session commands are those of Adafruit TinyUSB Arduino's HIL contract
-(adafruit/Adafruit_TinyUSB_Arduino, `.claude/skills/hil-contract/SKILL.md`, Execution), with this core's names: the
+Budgets, the remote run and the manual session commands are those of Adafruit TinyUSB Arduino's HIL contract,
+with this core's names: the
 attempt dir is `~/hil-remote/arduino-esp32/<id>`, local records and collections live under `build/.hil-remote/`
 (upstream's `.gitignore` ignores `/build`), `check --test` takes `cdc` (default) or `timing`, `session close` restores
-`core_cdc`.
+`core_cdc`. Read that contract's Execution and Results before a run or a session:
+
+```bash
+gh api -H 'Accept: application/vnd.github.raw' \
+  repos/adafruit/Adafruit_TinyUSB_Arduino/contents/.claude/skills/hil-contract/SKILL.md
+```
 
 ```bash
 python3 $H/hil_remote.py run --run-id <id> [-b BOARD]...
@@ -130,10 +136,16 @@ run's report by absolute path.
    refuses while a child of the failed run is not proven ended: report that receipt. Report any exit but 0
    (`hil_test.py`'s docstring).
 
-A `session close` that did not release (exit 5): once its pending children are proven ended, run `hil_remote.py
-session close <id>` again; if that fails too, report. The `openocd_esp` flasher writes the build's `flash_args` images
-(bootloader, partition table, `boot_app0`, application) within the board's 16 MB span; the battery keeps no state
-across sketches, so restoring `core_cdc` is the whole cleanup.
+   After a session whose `session close` released the board but failed its restore (`restoreExit` 6), there is no
+   report to give: leave out `--report` and add `--bundle bundles/restore`, with `--build-record` the session's
+   `restoreRecord`. Without `--report` the restore does not check the session's children, so first read the
+   `survivors` of each command's `build/hil-manual/<board>-<cmd>-<time>/result.json` in the attempt dir: if one still
+   runs, or you cannot tell that it ended, report it and stop.
+
+A `session close` that answers `closed: false`: once its pending children are proven ended, run `hil_remote.py
+session close <id>` again; if it stays `closed: false`, keep the hold and report. The `openocd_esp` flasher writes the
+build's `flash_args` images (bootloader, partition table, `boot_app0`, application) within the board's 16 MB span; the
+battery keeps no state across sketches, so restoring `core_cdc` is the whole cleanup.
 
 ## Debug
 
