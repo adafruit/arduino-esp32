@@ -302,6 +302,7 @@ class Selection(unittest.TestCase):
             ".claude/skills/build/scripts/check_build.py": ("tests", "build"),
             ".github/workflows/push.yml": ("nothing", None),
             "docs/en/index.rst": ("nothing", None),
+            "AGENTS.md": ("nothing", None),
             "CLAUDE.md": ("nothing", None),
             "README.md": ("nothing", None),
             "tests/validation/uart/uart.ino": ("uncovered", None),
