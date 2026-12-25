@@ -96,8 +96,14 @@ esp_err_t arduino_usb_event_handler_register_with(esp_event_base_t event_base, i
 static bool tinyusb_device_mounted = false;
 static bool tinyusb_device_suspended = false;
 
+// Defined in USBCDC.cpp, linked only together with a USBCDC
+extern void arduinoUSBCDCMounted(void) __attribute__((weak));
+
 // Invoked when device is mounted (configured)
 void tud_mount_cb(void) {
+  if (arduinoUSBCDCMounted) {
+    arduinoUSBCDCMounted();
+  }
   tinyusb_device_mounted = true;
   arduino_usb_event_data_t p;
   p.suspend.remote_wakeup_en = 0;

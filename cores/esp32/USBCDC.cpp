@@ -78,6 +78,15 @@ void tud_cdc_rx_cb(uint8_t itf) {
   }
 }
 
+// Called by USB.cpp when the host has configured the device: TinyUSB has just emptied the CDC FIFOs
+void arduinoUSBCDCMounted(void) {
+  for (USBCDC *device : devices) {
+    if (device != NULL) {
+      device->_onMounted();
+    }
+  }
+}
+
 // Invoked when received send break
 void tud_cdc_send_break_cb(uint8_t itf, uint16_t duration_ms) {
   //log_v("itf: %u, duration_ms: %u", itf, duration_ms);
@@ -101,8 +110,11 @@ static void usb_unplugged_cb(void *arg, esp_event_base_t event_base, int32_t eve
 }
 
 USBCDC::USBCDC(uint8_t itfn)
-  : itf(itfn), bit_rate(0), stop_bits(0), parity(0), data_bits(0), dtr(false), rts(false), connected(false), reboot_enable(true), rx_queue(NULL), tx_lock(NULL),
-    tx_timeout_ms(250) {
+  : itf(itfn), bit_rate(0), stop_bits(0), parity(0), data_bits(0), dtr(false), rts(false), connected(false), reboot_enable(true), rx_queue(NULL),
+    rx_lock(xSemaphoreCreateMutex()), rx_fill_lock(xSemaphoreCreateMutex()), rx_fifo_left(0), tx_lock(NULL), tx_timeout_ms(250) {
+  if (rx_lock == NULL || rx_fill_lock == NULL) {
+    log_e("xSemaphoreCreateMutex failed");
+  }
   if (itf < CFG_TUD_CDC) {
     if (itf == 0) {
       tinyusb_enable_interface(USB_INTERFACE_CDC, TUD_CDC_DESC_LEN, load_cdc_descriptor);
@@ -117,6 +129,12 @@ USBCDC::USBCDC(uint8_t itfn)
 
 USBCDC::~USBCDC() {
   end();
+  if (rx_lock != NULL) {
+    vSemaphoreDelete(rx_lock);
+  }
+  if (rx_fill_lock != NULL) {
+    vSemaphoreDelete(rx_fill_lock);
+  }
 }
 
 void USBCDC::onEvent(esp_event_handler_t callback) {
@@ -126,7 +144,56 @@ void USBCDC::onEvent(arduino_usb_cdc_event_t event, esp_event_handler_t callback
   arduino_usb_event_handler_register_with(ARDUINO_USB_CDC_EVENTS, event, callback, this);
 }
 
+// Two locks, so that the USB task can fill rx_queue while a sketch on the other core empties it. rx_queue changes with both held,
+// rx_lock taken first. Never post an event with either held: event handlers may read, and the USB task fills.
+// An ISR can not take a mutex.
+void USBCDC::lockRX(void) {
+  if (!xPortInIsrContext()) {
+    xSemaphoreTake(rx_lock, portMAX_DELAY);
+  }
+}
+
+void USBCDC::unlockRX(void) {
+  if (!xPortInIsrContext()) {
+    xSemaphoreGive(rx_lock);
+  }
+}
+
+// Moves what _onRX() left in the CDC FIFO to rx_queue as far as it fits, or drops it if there is no queue. Call with rx_fill_lock held.
+// Newer bytes stay for _onRX(): TinyUSB does not call it if the FIFO is empty by then, and they would get no RX event.
+void USBCDC::fillRX(void) {
+  while (rx_fifo_left) {
+    uint8_t buf[64];
+    size_t count = min(rx_fifo_left, sizeof(buf));
+    if (rx_queue) {
+      count = min(count, (size_t)uxQueueSpacesAvailable(rx_queue));
+    }
+    // this also arms the OUT endpoint again once the FIFO has room for a packet
+    count = count ? tud_cdc_n_read(itf, buf, count) : 0;
+    if (count == 0) {
+      break;
+    }
+    for (size_t i = 0; rx_queue && i < count; i++) {
+      xQueueSend(rx_queue, buf + i, 0);
+    }
+    rx_fifo_left -= count;
+  }
+}
+
+// The same for a reader, with rx_lock held. Returns how many bytes rx_queue has then, or -1 if there is no queue.
+int USBCDC::refillRX(void) {
+  if (!xPortInIsrContext()) {
+    xSemaphoreTake(rx_fill_lock, portMAX_DELAY);
+    fillRX();
+    xSemaphoreGive(rx_fill_lock);
+  }
+  return rx_queue ? (int)uxQueueMessagesWaiting(rx_queue) : -1;
+}
+
 size_t USBCDC::setRxBufferSize(size_t rx_queue_len) {
+  size_t dropped = 0;
+  lockRX();
+  xSemaphoreTake(rx_fill_lock, portMAX_DELAY);
   size_t currentQueueSize = rx_queue ? uxQueueSpacesAvailable(rx_queue) + uxQueueMessagesWaiting(rx_queue) : 0;
 
   if (rx_queue_len != currentQueueSize) {
@@ -134,34 +201,33 @@ size_t USBCDC::setRxBufferSize(size_t rx_queue_len) {
     if (rx_queue_len) {
       new_rx_queue = xQueueCreate(rx_queue_len, sizeof(uint8_t));
       if (!new_rx_queue) {
+        xSemaphoreGive(rx_fill_lock);
+        unlockRX();
         log_e("CDC Queue creation failed.");
         return 0;
       }
-      if (rx_queue) {
-        size_t copySize = uxQueueMessagesWaiting(rx_queue);
-        if (copySize > 0) {
-          for (size_t i = 0; i < copySize; i++) {
-            uint8_t ch = 0;
-            xQueueReceive(rx_queue, &ch, 0);
-            if (!xQueueSend(new_rx_queue, &ch, 0)) {
-              arduino_usb_cdc_event_data_t p;
-              p.rx_overflow.dropped_bytes = copySize - i;
-              arduino_usb_event_post(ARDUINO_USB_CDC_EVENTS, ARDUINO_USB_CDC_RX_OVERFLOW_EVENT, &p, sizeof(arduino_usb_cdc_event_data_t), portMAX_DELAY);
-              log_e("CDC RX Overflow.");
-              break;
-            }
-          }
-        }
-        vQueueDelete(rx_queue);
-      }
-      rx_queue = new_rx_queue;
-      return rx_queue_len;
-    } else {
-      if (rx_queue) {
-        vQueueDelete(rx_queue);
-        rx_queue = NULL;
-      }
     }
+    if (rx_queue) {
+      if (new_rx_queue) {
+        uint8_t ch = 0;
+        while (uxQueueSpacesAvailable(new_rx_queue) && xQueueReceive(rx_queue, &ch, 0)) {
+          xQueueSend(new_rx_queue, &ch, 0);
+        }
+        dropped = uxQueueMessagesWaiting(rx_queue);
+      }
+      vQueueDelete(rx_queue);
+    }
+    rx_queue = new_rx_queue;
+    fillRX();
+  }
+  xSemaphoreGive(rx_fill_lock);
+  unlockRX();
+
+  if (dropped) {
+    arduino_usb_cdc_event_data_t p;
+    p.rx_overflow.dropped_bytes = dropped;
+    arduino_usb_event_post(ARDUINO_USB_CDC_EVENTS, ARDUINO_USB_CDC_RX_OVERFLOW_EVENT, &p, sizeof(arduino_usb_cdc_event_data_t), portMAX_DELAY);
+    log_e("CDC RX Overflow.");
   }
   return rx_queue_len;
 }
@@ -178,6 +244,7 @@ void USBCDC::begin(unsigned long baud) {
     setRxBufferSize(256);  //default if not preset
   }
   devices[itf] = this;
+  _onRX();  // the host may have sent data before, and no callback comes for it anymore
 }
 
 void USBCDC::end() {
@@ -297,21 +364,32 @@ void USBCDC::_onLineCoding(uint32_t _bit_rate, uint8_t _stop_bits, uint8_t _pari
   }
 }
 
+void USBCDC::_onMounted(void) {
+  xSemaphoreTake(rx_fill_lock, portMAX_DELAY);
+  rx_fifo_left = 0;
+  xSemaphoreGive(rx_fill_lock);
+}
+
+// Takes what fits. The rest stays in the CDC FIFO, so the host waits until a read makes room. The event covers both.
 void USBCDC::_onRX() {
-  arduino_usb_cdc_event_data_t p;
-  uint8_t buf[CONFIG_TINYUSB_CDC_RX_BUFSIZE + 1];
-  uint32_t count = tud_cdc_n_read(itf, buf, CONFIG_TINYUSB_CDC_RX_BUFSIZE);
-  for (uint32_t i = 0; i < count; i++) {
-    if (rx_queue == NULL || !xQueueSend(rx_queue, buf + i, 10)) {
-      p.rx_overflow.dropped_bytes = count - i;
-      arduino_usb_event_post(ARDUINO_USB_CDC_EVENTS, ARDUINO_USB_CDC_RX_OVERFLOW_EVENT, &p, sizeof(arduino_usb_cdc_event_data_t), portMAX_DELAY);
-      log_e("CDC RX Overflow.");
-      count = i;
-      break;
-    }
+  xSemaphoreTake(rx_fill_lock, portMAX_DELAY);
+  size_t count = tud_cdc_n_available(itf);
+  size_t received = count > rx_fifo_left ? count - rx_fifo_left : 0;
+  rx_fifo_left = count;
+  bool dropped = rx_queue == NULL;
+  fillRX();
+  xSemaphoreGive(rx_fill_lock);
+
+  if (received == 0) {
+    return;
   }
-  if (count) {
-    p.rx.len = count;
+  arduino_usb_cdc_event_data_t p;
+  if (dropped) {
+    p.rx_overflow.dropped_bytes = received;
+    arduino_usb_event_post(ARDUINO_USB_CDC_EVENTS, ARDUINO_USB_CDC_RX_OVERFLOW_EVENT, &p, sizeof(arduino_usb_cdc_event_data_t), portMAX_DELAY);
+    log_e("CDC RX Overflow.");
+  } else {
+    p.rx.len = received;
     arduino_usb_event_post(ARDUINO_USB_CDC_EVENTS, ARDUINO_USB_CDC_RX_EVENT, &p, sizeof(arduino_usb_cdc_event_data_t), portMAX_DELAY);
   }
 }
@@ -329,43 +407,50 @@ bool USBCDC::rebootEnabled(void) {
 }
 
 int USBCDC::available(void) {
-  if (itf >= CFG_TUD_CDC || rx_queue == NULL) {
+  if (itf >= CFG_TUD_CDC) {
     return -1;
   }
-  return uxQueueMessagesWaiting(rx_queue);
+  lockRX();
+  int count = rx_queue ? (int)uxQueueMessagesWaiting(rx_queue) : -1;
+  if (count == 0) {
+    count = refillRX();  // read() has moved the bytes, unless it ran in an ISR
+  }
+  unlockRX();
+  return count;
 }
 
 int USBCDC::peek(void) {
-  if (itf >= CFG_TUD_CDC || rx_queue == NULL) {
+  if (itf >= CFG_TUD_CDC) {
     return -1;
   }
-  uint8_t c;
-  if (xQueuePeek(rx_queue, &c, 0)) {
-    return c;
-  }
-  return -1;
+  uint8_t c = 0;
+  lockRX();
+  bool found = rx_queue && xQueuePeek(rx_queue, &c, 0);
+  unlockRX();
+  return found ? c : -1;
 }
 
 int USBCDC::read(void) {
-  if (itf >= CFG_TUD_CDC || rx_queue == NULL) {
-    return -1;
-  }
   uint8_t c = 0;
-  if (xQueueReceive(rx_queue, &c, 0)) {
-    return c;
-  }
-  return -1;
+  return read(&c, 1) == 1 ? c : -1;
 }
 
 size_t USBCDC::read(uint8_t *buffer, size_t size) {
-  if (itf >= CFG_TUD_CDC || rx_queue == NULL) {
+  if (itf >= CFG_TUD_CDC) {
     return -1;
   }
-  uint8_t c = 0;
   size_t count = 0;
-  while (count < size && xQueueReceive(rx_queue, &c, 0)) {
-    buffer[count++] = c;
+  lockRX();
+  if (rx_queue == NULL) {
+    count = -1;
+  } else {
+    do {
+      while (count < size && xQueueReceive(rx_queue, buffer + count, 0)) {
+        count++;
+      }
+    } while (refillRX() > 0 && count < size);
   }
+  unlockRX();
   return count;
 }
 
