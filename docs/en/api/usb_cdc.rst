@@ -46,6 +46,10 @@ The ``setRxBufferSize`` function is used to set the size of the RX buffer.
 
     size_t setRxBufferSize(size_t size);
 
+When the RX buffer is full, the host waits until the sketch reads. A host that writes to a sketch that never reads will block or time out.
+
+``ARDUINO_USB_CDC_RX_OVERFLOW_EVENT`` is posted when a new size other than ``0`` is too small for the bytes already waiting, and for everything received while the size is ``0``. Setting the size to ``0`` discards the bytes already waiting without an event.
+
 setTxTimeoutMs
 ^^^^^^^^^^^^^^
 

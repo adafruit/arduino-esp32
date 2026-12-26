@@ -114,6 +114,7 @@ public:
   void _onDFU(void);
   void _onLineState(bool _dtr, bool _rts);
   void _onLineCoding(uint32_t _bit_rate, uint8_t _stop_bits, uint8_t _parity, uint8_t _data_bits);
+  void _onMounted(void);
   void _onRX(void);
   void _onTX(void);
   void _onUnplugged(void);
@@ -129,8 +130,17 @@ protected:
   bool connected;
   bool reboot_enable;
   QueueHandle_t rx_queue;
+  SemaphoreHandle_t rx_lock;       ///< for whoever takes bytes from rx_queue
+  SemaphoreHandle_t rx_fill_lock;  ///< for whoever takes bytes from the CDC FIFO, and to change rx_fifo_left
+  size_t rx_fifo_left;             ///< bytes left in the CDC FIFO that an RX event has announced
   SemaphoreHandle_t tx_lock;
   uint32_t tx_timeout_ms;
+
+private:
+  void lockRX(void);
+  void unlockRX(void);
+  void fillRX(void);
+  int refillRX(void);
 };
 
 #if !ARDUINO_USB_MODE && ARDUINO_USB_CDC_ON_BOOT  // Native USB CDC selected
